@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ZAI Tank
+Comment=Run the ZAI tank application
+Exec=/bin/bash -c 'cd "$HOME/Documents/zai" && exec ./run-zai.sh'
+Terminal=true
+Categories=Utility;

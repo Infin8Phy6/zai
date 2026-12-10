@@ -43,3 +43,7 @@ pip install -r requirements.txt
 
 code for recovering corrupt files
 chkdsk E: /f /r 
+
+
+cd ~/Documents/zai
+bash install-desktop-launcher.sh
