@@ -5,7 +5,7 @@ rmdir /s /q .git
 git init
 git add .
 git status
-git commit -m "v4 self"
+git commit -m "v5 self"
 gh repo create zai --private --source=. --push
 
 git clone https://github.com/Infin8Phy6/shelltur.git

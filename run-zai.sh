@@ -17,7 +17,7 @@ if [[ ! -f venv/bin/activate ]]; then
 fi
 
 source venv/bin/activate
-python3 app.py
+python3 app.py --no-wifi
 result=$?
 
 echo

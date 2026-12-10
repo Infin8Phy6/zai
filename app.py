@@ -27,7 +27,7 @@ WHICH BRICK IS RIGHT, WHICH IS LEFT?
  
 Run:
   sudo venv/bin/python3 app.py              # start WiFi "shellturtank" + dashboard
-  sudo venv/bin/python3 app.py --no-wifi    # dashboard only, leave WiFi alone
+  sudo venv/bin/python3 app.py --no-wifi    # use existing WiFi, do not create hotspot
   sudo venv/bin/python3 app.py --wifi-off   # turn the hotspot off again
   python3 app.py --list          # show the EV3 bricks the Pi can see
   python3 app.py --identify      # beep: 1 beep = RIGHT brick, 2 beeps = LEFT brick
@@ -63,7 +63,7 @@ no drive command for 0.5 s (WiFi drop, closed tab, released button).
    pip install hidapi ev3_dc flask gpiozero opencv-python numpy smbus2 pyserial
    For steadier servo pulses (optional):  sudo pigpiod
 
-5) Start automatically when the Pi boots:
+5) Start automatically when the Pi boots using the existing WiFi:
    sudo bash install-startup.sh
    This installs and enables a systemd service. It runs app.py from this folder,
    restarts it if it exits, and starts it after the network is available.

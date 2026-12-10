@@ -32,7 +32,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=$APP_DIR
-ExecStart="$PYTHON" "$APP_FILE"
+ExecStart="$PYTHON" "$APP_FILE" --no-wifi
 Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=5
