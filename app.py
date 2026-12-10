@@ -1,23 +1,28 @@
 """
-TANK DASHBOARD - Raspberry Pi 4 + ONE LEGO EV3 brick (single file)
+TANK DASHBOARD - Raspberry Pi 4 + TWO LEGO EV3 bricks (single file)
  
-  phone/laptop --external WiFi--> Pi web dashboard (arrows, servo, camera, motor test)
-  Pi --USB(HID)--> EV3 port A = RIGHT side, port B = LEFT side
-  Pi --GPIO--------> 1 servo (default GPIO 23)
+  phone/laptop --external WiFi--> Pi web dashboard (arrows, camera, motor test)
+  Pi --USB(HID)--> EV3 #1 = RIGHT side, motors A + B + C + D
+  Pi --USB(HID)--> EV3 #2 = LEFT  side, motors A + B
   Pi USB camera ---> live MJPEG video inside the dashboard
  
 HOW THE ARROWS DRIVE THE MOTORS
-  FORWARD     A and B forward
-  REVERSE     A and B reverse
-  TURN LEFT   A forward, B reverse
-  TURN RIGHT  A reverse, B forward
-  If a side physically runs the wrong way, flip INVERT_A / INVERT_B below
+  FORWARD     right EV3 A B C D forward, left EV3 A B forward
+  REVERSE     all configured motors reverse
+  TURN LEFT   right EV3 forward, left EV3 reverse
+  TURN RIGHT  left EV3 forward, right EV3 reverse
+  If a side physically runs the wrong way, flip INVERT_RIGHT / INVERT_LEFT below
   (or tick the "invert" boxes on the dashboard to try it live).
  
-WHICH EV3 IS USED?
-  Automatic (default): the id that sorts first is used.
-  Fixed: put the id in EV3_HOST below.
-  Run python3 app.py --identify or press "Beep" on the dashboard to identify it.
+WHICH BRICK IS RIGHT, WHICH IS LEFT?
+  Both bricks look the same to the Pi, so it tells them apart by their USB id
+  (the EV3's Bluetooth MAC, shown in --list and on the dashboard).
+    * Automatic (default): the id that sorts first is the RIGHT brick, the other is LEFT.
+    * Fixed: put the ids into RIGHT_EV3_HOST / LEFT_EV3_HOST below.
+  To see which physical brick got which side, run python3 app.py --identify
+  (right brick beeps ONCE, left brick beeps TWICE) or press "Beep" on the dashboard.
+  Wrong way round? Press "Swap right/left EV3" on the dashboard, or swap the two ids in
+  the config.
  
 Run:
   sudo venv/bin/python3 app.py              # use the Pi's existing external WiFi
@@ -25,12 +30,13 @@ Run:
   sudo venv/bin/python3 app.py --no-wifi    # same as the default (kept for compatibility)
   sudo venv/bin/python3 app.py --wifi-off   # turn the hotspot off again
   python3 app.py --list          # show the EV3 bricks the Pi can see
-  python3 app.py --identify      # beep once
-  python3 app.py --check         # connect the EV3, report ports A/B (no movement)
-  python3 app.py --check --spin  # ALSO motor test A, B, and drive patterns
+  python3 app.py --identify      # beep: 1 beep = RIGHT brick, 2 beeps = LEFT brick
+  python3 app.py --check         # connect both bricks, report motor ports (no movement)
+  python3 app.py --check --spin  # ALSO motor test: each motor alone, each brick, then
+                                            # forward / reverse / left / right (tracks off the ground!)
  
 Controls on the dashboard: arrow buttons (hold to drive) or arrow keys / WASD,
-Space = stop, Q / E = servo left / right. Failsafe: tracks stop if the Pi gets
+Space = stop. Failsafe: tracks stop if the Pi gets
 no drive command for 0.5 s (WiFi drop, closed tab, released button).
  
 --- ONE-TIME SETUP ------------------------------------------------------
@@ -52,8 +58,7 @@ no drive command for 0.5 s (WiFi drop, closed tab, released button).
    sudo venv/bin/python3 app.py
 
 4) Packages (inside the venv):
-   pip install hidapi ev3_dc flask gpiozero opencv-python numpy smbus2 pyserial
-   For steadier servo pulses (optional):  sudo pigpiod
+   pip install hidapi ev3_dc flask opencv-python numpy smbus2 pyserial
 
 5) Start automatically when the Pi boots using the existing WiFi:
    sudo bash install-startup.sh
@@ -75,8 +80,6 @@ no drive command for 0.5 s (WiFi drop, closed tab, released button).
      S    ------------------------>  pin 18  (GPIO 24)
      VCC  ------------------------>  pin 17  (3.3V)
      GND  ------------------------>  pin 14  (GND)
-   (the servo signal stays on GPIO 23 = pin 16)
-
    Enable I2C and the serial port, then reboot:
      sudo raspi-config nonint do_i2c 0
      sudo raspi-config nonint do_serial_cons 1
@@ -154,13 +157,12 @@ except ImportError as _exc:
 # ======================================================================
 PORT = 80                      # dashboard port (falls back to 8000 if 80 is not allowed)
  
-EV3_HOST = None                # EV3 id, e.g. "00:16:53:5B:F9:0B" (None = automatic)
-EV3_MOTORS = "AB"              # A = right side, B = left side
-INVERT_A = False               # set True if port A drives backwards
-INVERT_B = False               # set True if port B drives backwards
- 
-SERVO_PIN = 23                 # BCM pin of the single servo
-SERVO_START = 90               # angle at start (0-180)
+RIGHT_EV3_HOST = None          # id of the RIGHT brick, e.g. "00:16:53:5B:F9:0B" (None = automatic)
+LEFT_EV3_HOST = None           # id of the LEFT brick                              (None = automatic)
+RIGHT_BRICK_MOTORS = "ABCD"     # motor ports used on the RIGHT brick
+LEFT_BRICK_MOTORS = "AB"        # motor ports used on the LEFT brick
+INVERT_LEFT = False            # set True if the left side drives backwards
+INVERT_RIGHT = False           # set True if the right side drives backwards
  
 CAMERA_INDEX = None            # None = auto-detect /dev/video0..5, or set a number
 FAILSAFE_S = 0.5               # stop the tracks if no drive command for this long
@@ -223,6 +225,22 @@ def entry_id(entry):
 def list_brick_ids():
     with _CONNECT_LOCK:
         return sorted(entry_id(e) for e in hid.enumerate(VID, PID))
+
+
+def pick_hosts(right_cfg=None, left_cfg=None):
+    """-> (right_id, left_id); an id is None while that brick is not plugged in"""
+    ids = list_brick_ids()
+    right = right_cfg.upper() if right_cfg else None
+    left = left_cfg.upper() if left_cfg else None
+    free = [i for i in ids if i.upper() not in (right, left)]
+    if right is None and left is None:
+        right = ids[0] if len(ids) > 0 else None
+        left = ids[1] if len(ids) > 1 else None
+    elif right is None:
+        right = free[0] if free else None
+    elif left is None:
+        left = free[0] if free else None
+    return right, left
  
  
 class HidEV3Device:
@@ -333,8 +351,11 @@ def hid_release(host):
 # ======================================================================
 PORT_BY_LETTER = {"A": ev3.PORT_A, "B": ev3.PORT_B, "C": ev3.PORT_C, "D": ev3.PORT_D}
 PORT_LABEL = {v: k for k, v in PORT_BY_LETTER.items()}
+SIDES = ("right", "left")
+SIDE_TAG = {"right": "R", "left": "L"}
+SIDE_TITLE = {"right": "Right", "left": "Left"}
 TYPE_NAMES = {7: "EV3 large motor", 8: "EV3 medium motor"}
-TEST_CHOICES = ("A", "B", "AB", "PATTERNS", "ALL")
+TEST_CHOICES = ("RA", "RB", "RC", "RD", "R", "LA", "LB", "L", "PATTERNS", "ALL")
  
  
 def release_command_lock(brick):
@@ -348,23 +369,22 @@ def release_command_lock(brick):
  
  
 class EV3Link(threading.Thread):
-    """One physical EV3 that drives the tank."""
+    """One physical EV3 that drives one side of the tank."""
  
-    def __init__(self, home, ports="AB", invert_a=False, invert_b=False,
-                 brake=True, min_speed=8, step=5):
+    def __init__(self, home, ports="AB", invert=False, brake=True, min_speed=8, step=5):
         super().__init__(daemon=True)
         self.home = home                    # which configured id this link opens
         self.side = home                    # which side it drives now (can be swapped)
         self.letters = ports.upper()
         self.ports = tuple(PORT_BY_LETTER[c] for c in self.letters)
-        self.invert = {"A": invert_a, "B": invert_b}
+        self.invert = invert
         self.brake = brake
         self.min_speed, self.step = min_speed, step
         self.status = {"ok": False, "id": None, "name": None, "battery": None,
                        "ports": {}, "motors": "", "missing": "",
                        "error": "not connected yet"}
         self.hold = False                   # True while the motor test drives the motors
-        self._v = {"A": 0.0, "B": 0.0}
+        self._v = 0.0
         self._cmd_lock = threading.Lock()
         self._io_lock = threading.RLock()   # serialises everything that touches the motors
         self._brick = None
@@ -376,11 +396,7 @@ class EV3Link(threading.Thread):
     # ---------- called from the web server ----------
     def set_drive(self, value):
         with self._cmd_lock:
-            self._v = {"A": value, "B": value}
-
-    def set_drive_pair(self, right, left):
-        with self._cmd_lock:
-            self._v = {"A": right, "B": left}
+            self._v = value
  
     def request_beep(self):
         self._beep_req = True
@@ -394,13 +410,11 @@ class EV3Link(threading.Thread):
  
     # ---------- connection ----------
     def _resolve_host(self):
-        host = EV3_HOST.upper() if EV3_HOST else None
-        if host is None:
-            ids = list_brick_ids()
-            host = ids[0] if ids else None
+        right, left = pick_hosts(RIGHT_EV3_HOST, LEFT_EV3_HOST)
+        host = right if self.home == "right" else left
         if host is None:
             raise RuntimeError(
-                f"waiting for the EV3 "
+                f"waiting for the {self.home} EV3 "
                 f"({len(list_brick_ids())} EV3 found on USB)")
         return host
  
@@ -495,10 +509,10 @@ class EV3Link(threading.Thread):
  
     # ---------- identify ----------
     def beep(self):
-        """one beep from the tank EV3"""
+        """right brick: 1 beep, left brick: 2 beeps"""
         if not BEEP_OK or self._brick is None:
             return
-        times = 1
+        times = 1 if self.side == "right" else 2
         for _ in range(times):
             with self._io_lock:
                 if self._brick is None:
@@ -508,31 +522,18 @@ class EV3Link(threading.Thread):
             self._quit.wait(0.55)
  
     # ---------- motor commands ----------
-    def _quant(self, v, invert=False):
-        if v is None:
-            return None
+    def _quant(self, v):
         pct = abs(v) * 100
         if pct < self.min_speed:
             return None
         speed = min(100, int(round(pct / self.step) * self.step))
         direction = 1 if v > 0 else -1
-        return (speed, -direction if invert else direction)
+        return (speed, -direction if self.invert else direction)
  
     def targets_for(self, v):
         """-1..1  ->  {port: (speed, direction) or None} for this brick's motors"""
-        return {
-            port: self._quant(v, self.invert[PORT_LABEL[port]])
-            for port in self.ports
-        }
-
-    def targets_for_pair(self, right, left):
-        """Right/left values -> A/B port targets."""
-        values = {"A": right, "B": left}
-        return {
-            port: self._quant(values[PORT_LABEL[port]],
-                              self.invert[PORT_LABEL[port]])
-            for port in self.ports
-        }
+        want = self._quant(v)
+        return {port: want for port in self.ports}
  
     def _apply(self, targets):
         for port, motor in self._motors.items():
@@ -588,8 +589,8 @@ class EV3Link(threading.Thread):
                 with self._io_lock:
                     if not self.hold:
                         with self._cmd_lock:
-                            values = dict(self._v)
-                        self._apply(self.targets_for_pair(values["A"], values["B"]))
+                            v = self._v
+                        self._apply(self.targets_for(v))
                 if time.time() - last_batt > 10:
                     last_batt = time.time()
                     self._read_battery()
@@ -603,17 +604,18 @@ class EV3Link(threading.Thread):
  
  
 # ======================================================================
-# THE TANK: one brick, the drive mix and the motor test
+# THE TANK: two bricks, the drive mix and the motor test
 # ======================================================================
 class Tank:
     def __init__(self):
-        self.invert = {"left": INVERT_B, "right": INVERT_A}
-        self.links = [EV3Link("tank", EV3_MOTORS, INVERT_A, INVERT_B)]
+        self.invert = {"right": INVERT_RIGHT, "left": INVERT_LEFT}
+        self.links = [EV3Link("right", RIGHT_BRICK_MOTORS, INVERT_RIGHT),
+                      EV3Link("left", LEFT_BRICK_MOTORS, INVERT_LEFT)]
         self.test = {"running": False, "name": "", "rows": [], "done": False, "error": ""}
         self._quit = threading.Event()
  
     def link_for(self, side):
-        return self.links[0]
+        return next(l for l in self.links if l.side == side)
  
     def start(self):
         for link in self.links:
@@ -630,17 +632,29 @@ class Tank:
     def set_drive(self, left, right):
         if self.test["running"]:          # nobody drives during a motor test
             return
-        self.links[0].set_drive_pair(right, left)
+        self.link_for("right").set_drive(right)
+        self.link_for("left").set_drive(left)
  
     def set_invert(self, left=None, right=None):
         if left is not None:
             self.invert["left"] = bool(left)
         if right is not None:
             self.invert["right"] = bool(right)
-        self.links[0].invert = {"A": self.invert["right"], "B": self.invert["left"]}
+        for link in self.links:
+            link.invert = self.invert[link.side]
+
+    def swap_sides(self):
+        if self.test["running"]:
+            return False, "a motor test is running"
+        self.set_drive(0.0, 0.0)
+        a, b = self.links
+        a.side, b.side = b.side, a.side
+        for link in self.links:
+            link.invert = self.invert[link.side]
+        return True, "swapped"
  
     def request_beep(self, side):
-        if side != "tank":
+        if side not in SIDES:
             return False, "unknown side"
         link = self.link_for(side)
         if not link.status["ok"]:
@@ -649,9 +663,12 @@ class Tank:
         return True, "beeping"
  
     def snapshot(self):
-        st = dict(self.links[0].status)
-        st["side"] = "tank"
-        return {"tank": st}
+        out = {}
+        for link in self.links:
+            st = dict(link.status)
+            st["side"] = link.side
+            out[link.side] = st
+        return out
  
     # ---------- motor test ----------
     def request_test(self, what):
@@ -678,45 +695,45 @@ class Tank:
             print("motor test aborted:", exc)
  
     def _plan(self, rv, lv, only=None):
-        """rv / lv: speed fraction for the right / left side (None = idle)
+        """rv / lv: speed fraction for the right / left brick (None = idle)
         -> {link: {port: (speed, direction) or None}}"""
         plan = {}
         for link in self.links:
-            targets = link.targets_for_pair(rv, lv)
-            if rv is None:
-                targets[PORT_BY_LETTER["A"]] = None
-            if lv is None:
-                targets[PORT_BY_LETTER["B"]] = None
+            v = rv if link.side == "right" else lv
+            targets = link.targets_for(v) if v is not None else {}
             if only is not None:
                 targets = {p: w for p, w in targets.items()
-                           if PORT_LABEL[p] in only}
+                           if (link.side, PORT_LABEL[p]) in only}
             plan[link] = targets
         return plan
  
     def _test_steps(self, what):
         s = TEST_SPEED
  
-        def single(letter):
-            rv, lv = (s, None) if letter == "A" else (None, s)
-            return (f"EV3, motor {letter} alone, forward",
-                    self._plan(rv, lv, only={letter}))
+        def single(side, letter):
+            return (f"{SIDE_TITLE[side]} EV3, motor {letter} alone, forward",
+                    self._plan(s, s, only={(side, letter)}))
 
-        def both():
-            return ("EV3, motors A+B, forward", self._plan(s, s))
+        def brick(side):
+            rv, lv = (s, None) if side == "right" else (None, s)
+            return (f"{SIDE_TITLE[side]} EV3, all its motors, forward", self._plan(rv, lv))
  
         patterns = [
-            ("FORWARD     (A+B forward)", self._plan(s, s)),
-            ("REVERSE     (A+B reverse)", self._plan(-s, -s)),
-            ("TURN LEFT   (A forward, B reverse)", self._plan(s, -s)),
-            ("TURN RIGHT  (A reverse, B forward)", self._plan(-s, s)),
+            ("FORWARD     (all configured motors forward)", self._plan(s, s)),
+            ("REVERSE     (all configured motors reverse)", self._plan(-s, -s)),
+            ("TURN LEFT   (right EV3 fwd, left EV3 rev)", self._plan(s, -s)),
+            ("TURN RIGHT  (left EV3 fwd, right EV3 rev)", self._plan(-s, s)),
         ]
-        if what in ("A", "B"):
-            return [single(what)]
-        if what == "AB":
-            return [both()]
+        if what in ("RA", "RB", "RC", "RD", "LA", "LB"):
+            return [single("right" if what[0] == "R" else "left", what[1])]
+        if what in ("R", "L"):
+            return [brick("right" if what == "R" else "left")]
         if what == "PATTERNS":
             return patterns
-        return [single("A"), single("B"), both()] + patterns
+        return ([single(side, c) for side in SIDES
+                 for c in self.link_for(side).letters]
+                + [brick("right"), brick("left")]
+                + patterns)
  
     def _note(self, link, letter):
         if not link.status["ok"]:
@@ -727,7 +744,7 @@ class Tank:
     def _run_step(self, label, plan):
         active = sorted(((link, port) for link, targets in plan.items()
                          for port, want in targets.items() if want is not None),
-                        key=lambda lp: PORT_LABEL[lp[1]])
+                        key=lambda lp: (SIDES.index(lp[0].side), PORT_LABEL[lp[1]]))
         before = {}
         for link, port in active:
             if link.has_motor(port):
@@ -745,7 +762,7 @@ class Tank:
         rows = []
         for link, port in active:
             letter = PORT_LABEL[port]
-            tag = f"EV3-{letter}"
+            tag = f"{SIDE_TAG[link.side]}-{letter}"
             if not link.has_motor(port):
                 rows.append(dict(step=label, port=tag, detected=False, delta=None,
                                  moved=False, note=self._note(link, letter)))
@@ -812,11 +829,11 @@ def run_list():
     for entry in sorted(entries, key=entry_id):
         print(f"   id {entry_id(entry)}   (serial '{entry.get('serial_number') or ''}', "
               f"path {_path_str(entry['path'])})")
-    host = EV3_HOST.upper() if EV3_HOST else entry_id(sorted(entries, key=entry_id)[0])
-    print(f"\nEV3 = {host}")
-    if not EV3_HOST:
-        print("(automatic assignment: the id that sorts first. Fix it by setting "
-              "EV3_HOST at the top of the file.)")
+    right, left = pick_hosts(RIGHT_EV3_HOST, LEFT_EV3_HOST)
+    print(f"\nRIGHT brick = {right}\nLEFT  brick = {left}")
+    if not (RIGHT_EV3_HOST and LEFT_EV3_HOST):
+        print("(automatic assignment: the id that sorts first is RIGHT. Fix it by setting "
+              "RIGHT_EV3_HOST / LEFT_EV3_HOST at the top of the file.)")
     if any(not _mac(e) for e in entries):
         print("\nWARNING: an EV3 serial number could not be read, so its USB path is used as "
               "its id. Install the udev rule (see top of this file) and replug the EV3s.")
@@ -837,12 +854,17 @@ def run_identify():
     tank = Tank()
     try:
         connect_all(tank)
-        link = tank.links[0]
-        if not link.status["ok"]:
-            print(f"EV3: not connected ({link.status['error']})")
-        else:
-            print(f"EV3 ({link.status['id']}) should beep once now ...")
+        for side in SIDES:
+            link = tank.link_for(side)
+            if not link.status["ok"]:
+                print(f"{SIDE_TITLE[side]} EV3: not connected ({link.status['error']})")
+                continue
+            print(f"{SIDE_TITLE[side]} EV3 ({link.status['id']}) should beep "
+                  f"{'ONCE' if side == 'right' else 'TWICE'} now ...")
             link.beep()
+            time.sleep(0.8)
+        print("\nIf the beeps came from the wrong bricks, press 'Swap right/left EV3' on the "
+              "dashboard, or swap the two ids in RIGHT_EV3_HOST / LEFT_EV3_HOST.")
     finally:
         for link in tank.links:
             link._close()
@@ -854,23 +876,27 @@ def run_check(spin=False):
         raise SystemExit("FAIL no EV3 on USB HID. Cable in the PC port? EV3 on? "
                          "udev rule installed? (see top of this file)")
     print(f"OK   {len(entries)} EV3 visible:", sorted(entry_id(e) for e in entries))
+    if len(entries) < 2:
+        print("WARNING: only one EV3 found. The tank needs two (right + left).")
+
     tank = Tank()
     connect_all(tank)
     problems = []
-    link = tank.links[0]
-    st = link.status
-    print("\nEV3")
-    if not st["ok"]:
-        print(f"   NOT CONNECTED: {st['error']}")
-        problems.append("EV3 not connected")
-    else:
+    for side in SIDES:
+        link = tank.link_for(side)
+        st = link.status
+        print(f"\n{SIDE_TITLE[side].upper()} EV3")
+        if not st["ok"]:
+            print(f"   NOT CONNECTED: {st['error']}")
+            problems.append(f"{side} EV3 not connected")
+            continue
         print(f"   id {st['id']}   name '{st['name']}'   battery {st['battery']} V")
         for letter in link.letters:
             info = st["ports"][letter]
             verdict = "usable" if info["motor"] else "NOT USABLE: " + info["error"]
             print(f"   port {letter}: {info['type_name']:<26} {verdict}")
             if not info["motor"]:
-                problems.append(f"{letter} not usable")
+                problems.append(f"{SIDE_TAG[side]}-{letter} not usable")
     if problems:
         print("\nWARNING: " + "; ".join(problems) + ". Re-seat those cables until they click and "
               "check the Port View on that EV3's screen.")
@@ -891,7 +917,7 @@ def run_check(spin=False):
                 print("RESULT: PROBLEM with motor(s): " + ", ".join(sorted(set(failures))))
             else:
                 print("RESULT: all motors detected and moving. Watch the tracks: if a side ran "
-                      "the wrong way in FORWARD, flip INVERT_A / INVERT_B.")
+                      "the wrong way in FORWARD, flip INVERT_LEFT / INVERT_RIGHT.")
         else:
             print("\n(no movement done - add --spin to run the motor test)")
     finally:
@@ -900,26 +926,6 @@ def run_check(spin=False):
     print("Done")
     if failures or problems:
         sys.exit(1)
- 
- 
-# ======================================================================
-# SERVO
-# ======================================================================
-def init_servo():
-    try:
-        from gpiozero import AngularServo
-        try:
-            from gpiozero.pins.pigpio import PiGPIOFactory
-            factory = PiGPIOFactory()
-        except Exception:
-            factory = None
-            print("pigpio not running, using default pin factory (servo may jitter)")
-        servo = AngularServo(SERVO_PIN, min_angle=0, max_angle=180, pin_factory=factory)
-        servo.angle = SERVO_START
-        return servo
-    except Exception as exc:
-        print("Servo unavailable:", exc)
-        return None
  
  
 # ======================================================================
@@ -1334,13 +1340,14 @@ DASHBOARD = r"""<!doctype html>
 <header>
   <h1>TANK CONTROL</h1>
   <span class="pill" id="pLink">Pi link</span>
-  <span class="pill" id="pEv">EV3</span>
+  <span class="pill" id="pEvR">EV3 right</span>
+  <span class="pill" id="pEvL">EV3 left</span>
   <span class="pill" id="pCam">Camera</span>
-  <span class="pill" id="pServo">Servo</span>
   <span class="pill">L <b id="vL">0</b> &nbsp; R <b id="vR">0</b></span>
+  <label class="check"><input type="checkbox" id="hideTelemetry"> Hide telemetry</label>
 </header>
 <main>
-  <section class="card wide">
+  <section class="card wide" id="telemetry">
     <h2>Turtle egg detector</h2>
     <div id="eggStatus">Waiting for sensors</div>
     <table>
@@ -1373,32 +1380,36 @@ DASHBOARD = r"""<!doctype html>
     <div class="row"><label>Speed</label>
       <input type="range" id="speed" min="10" max="100" value="60">
       <span class="val" id="speedV">60%</span></div>
-    <h2 style="margin-top:18px">Servo</h2>
-    <div class="row"><label>Angle</label>
-      <input type="range" id="servo" min="0" max="180" value="90">
-      <span class="val" id="servoV">90&deg;</span></div>
-    <div class="row">
-      <button class="small" id="sMinus">&minus; 15</button>
-      <button class="small" id="sCenter">Center</button>
-      <button class="small" id="sPlus">+ 15</button>
-    </div>
     <div class="err" id="err"></div>
-    <div class="hint">Hold a button or use arrow keys / WASD. Space = stop. Q / E = servo.
-      Forward: A+B forward. Reverse: A+B reverse. Left: A forward, B reverse.
-      Right: A reverse, B forward. Tracks stop when you release or lose WiFi.</div>
+    <div class="hint">Hold a button or use arrow keys / WASD. Space = stop.
+      Forward: all configured motors forward. Reverse: all reverse. Left: right EV3 forward, left EV3
+      reverse. Right: left EV3 forward, right EV3 reverse. Tracks stop when you release or lose WiFi.</div>
   </section>
   <section class="card wide">
-    <h2>EV3 and motor check</h2>
+    <h2>EV3 bricks and motor check</h2>
     <div class="bricks">
       <div class="brick">
-        <h3>EV3 (A = right, B = left)</h3>
-        <div class="meta" id="meta-tank"></div>
-        <div class="chips" id="chips-tank"></div>
+        <h3>RIGHT EV3 (motors A, B, C, D)</h3>
+        <div class="meta" id="meta-right"></div>
+        <div class="chips" id="chips-right"></div>
         <div class="btns">
-          <button class="small" data-beep="tank">Beep (1x)</button>
-          <button class="small" data-test="A">Test A</button>
-          <button class="small" data-test="B">Test B</button>
-          <button class="small" data-test="AB">Test A+B</button>
+          <button class="small" data-beep="right">Beep (1x)</button>
+          <button class="small" data-test="RA">Test A</button>
+          <button class="small" data-test="RB">Test B</button>
+          <button class="small" data-test="RC">Test C</button>
+          <button class="small" data-test="RD">Test D</button>
+          <button class="small" data-test="R">Test A+B+C+D</button>
+        </div>
+      </div>
+      <div class="brick">
+        <h3>LEFT EV3 (motors A, B)</h3>
+        <div class="meta" id="meta-left"></div>
+        <div class="chips" id="chips-left"></div>
+        <div class="btns">
+          <button class="small" data-beep="left">Beep (2x)</button>
+          <button class="small" data-test="LA">Test A</button>
+          <button class="small" data-test="LB">Test B</button>
+          <button class="small" data-test="L">Test A+B</button>
         </div>
       </div>
     </div>
@@ -1407,9 +1418,10 @@ DASHBOARD = r"""<!doctype html>
       <button class="small" data-test="PATTERNS">Forward / Reverse / Left / Right</button>
       <button class="small" data-test="ALL">Full test (everything)</button>
     </div>
-    <div class="sep">A side runs backwards?</div>
-    <label class="check"><input type="checkbox" id="invR"> invert port A (right)</label>
-    <label class="check"><input type="checkbox" id="invL"> invert port B (left)</label>
+    <div class="sep">Wrong brick on the wrong side, or a side runs backwards?</div>
+    <div class="btns"><button class="small" id="swap">Swap right/left EV3</button></div>
+    <label class="check"><input type="checkbox" id="invR"> invert right side</label>
+    <label class="check"><input type="checkbox" id="invL"> invert left side</label>
     <div class="hint" id="testState">Lift the tank so the tracks spin freely before testing.
       A motor passes if it turns more than 30&deg;.</div>
     <table id="testTable" style="display:none">
@@ -1420,13 +1432,24 @@ DASHBOARD = r"""<!doctype html>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const SIDES = ['right', 'left'];
 const keys = new Set();
 let speed = 0.6, sentActive = false, testing = false;
+
+const telemetryToggle = $('hideTelemetry');
+const telemetry = $('telemetry');
+function applyTelemetryVisibility() {
+  telemetry.hidden = telemetryToggle.checked;
+  localStorage.setItem('hideTelemetry', telemetryToggle.checked ? 'true' : 'false');
+}
+telemetryToggle.checked = localStorage.getItem('hideTelemetry') === 'true';
+telemetryToggle.addEventListener('change', applyTelemetryVisibility);
+applyTelemetryVisibility();
  
 function compute() {
   const y = (keys.has('up') ? 1 : 0) - (keys.has('down') ? 1 : 0);
   const x = (keys.has('right') ? 1 : 0) - (keys.has('left') ? 1 : 0);
-  let l = y + x, r = y - x;        // l = port B, r = port A
+  let l = y + x, r = y - x;        // x>0 (turn right): left EV3 forward, right EV3 reverse
   const m = Math.max(1, Math.abs(l), Math.abs(r));
   return [l / m * speed, r / m * speed];
 }
@@ -1473,8 +1496,6 @@ window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
   if (KEYMAP[e.key]) { e.preventDefault(); keys.add(KEYMAP[e.key]); refreshButtons(); }
   else if (e.key === ' ') { e.preventDefault(); stopAll(); }
-  else if (e.key === 'q' || e.key === 'Q') setServo(+$('servo').value - 15);
-  else if (e.key === 'e' || e.key === 'E') setServo(+$('servo').value + 15);
 });
 window.addEventListener('keyup', e => {
   if (KEYMAP[e.key]) { keys.delete(KEYMAP[e.key]); refreshButtons(); }
@@ -1483,18 +1504,6 @@ window.addEventListener('keyup', e => {
 $('speed').addEventListener('input', e => {
   speed = e.target.value / 100; $('speedV').textContent = e.target.value + '%';
 });
- 
-let servoTimer = null;
-function setServo(a) {
-  a = Math.max(0, Math.min(180, Math.round(a)));
-  $('servo').value = a; $('servoV').innerHTML = a + '&deg;';
-  clearTimeout(servoTimer);
-  servoTimer = setTimeout(() => post('/api/servo', { angle: a }).catch(() => {}), 40);
-}
-$('servo').addEventListener('input', e => setServo(+e.target.value));
-$('sMinus').onclick = () => setServo(+$('servo').value - 15);
-$('sPlus').onclick = () => setServo(+$('servo').value + 15);
-$('sCenter').onclick = () => setServo(90);
  
 // ---------- bricks and motor check ----------
 function report(j) { $('err').textContent = j.ok ? '' : (j.error || 'refused'); }
@@ -1509,6 +1518,11 @@ document.querySelectorAll('[data-test]').forEach(b => b.addEventListener('click'
 }));
 document.querySelectorAll('[data-beep]').forEach(b => b.addEventListener('click', () =>
   post('/api/beep', { side: b.dataset.beep }).then(r => r.json()).then(report)));
+$('swap').addEventListener('click', () => {
+  if (!confirm('Swap which EV3 drives the right and which the left side?')) return;
+  stopAll();
+  post('/api/swap').then(r => r.json()).then(j => { report(j); poll(); });
+});
 ['invL', 'invR'].forEach(id => $(id).addEventListener('change', () =>
   post('/api/invert', { left: $('invL').checked, right: $('invR').checked })));
  
@@ -1520,27 +1534,29 @@ function el(tag, cls, text) {
 }
  
 function renderBricks(ev3) {
-  const st = (ev3 || {}).tank || {};
-  const meta = $('meta-tank');
-  meta.className = 'meta ' + (st.ok ? 'good' : 'bad');
-  meta.textContent = st.ok
-    ? (st.name || 'EV3') + ' · id ' + (st.id || '?') + (st.battery != null ? ' · ' + st.battery + ' V' : '')
-    : 'OFFLINE - ' + (st.error || 'not connected');
-  const box = $('chips-tank'); box.textContent = '';
-  Object.keys(st.ports || {}).sort().forEach(letter => {
-    const p = st.ports[letter];
-    const chip = el('div', 'chip ' + (p.motor ? 'ok' : 'bad'));
-    chip.appendChild(el('b', '', letter));
-    chip.appendChild(document.createTextNode(p.motor ? 'motor OK' : 'NOT USABLE'));
-    chip.appendChild(el('small', '', p.type_name + (p.motor || !p.error ? '' : ' - ' + p.error)));
-    box.appendChild(chip);
+  SIDES.forEach(side => {
+    const st = (ev3 || {})[side] || {};
+    const meta = $('meta-' + side);
+    meta.className = 'meta ' + (st.ok ? 'good' : 'bad');
+    meta.textContent = st.ok
+      ? (st.name || 'EV3') + ' · id ' + (st.id || '?') + (st.battery != null ? ' · ' + st.battery + ' V' : '')
+      : 'OFFLINE - ' + (st.error || 'not connected');
+    const box = $('chips-' + side); box.textContent = '';
+    Object.keys(st.ports || {}).sort().forEach(letter => {
+      const p = st.ports[letter];
+      const chip = el('div', 'chip ' + (p.motor ? 'ok' : 'bad'));
+      chip.appendChild(el('b', '', letter));
+      chip.appendChild(document.createTextNode(p.motor ? 'motor OK' : 'NOT USABLE'));
+      chip.appendChild(el('small', '', p.type_name + (p.motor || !p.error ? '' : ' - ' + p.error)));
+      box.appendChild(chip);
+    });
   });
 }
  
 function renderTest(t) {
   testing = !!t.running;
   document.body.classList.toggle('testing', testing);
-  document.querySelectorAll('[data-test]').forEach(b => { b.disabled = testing; });
+  document.querySelectorAll('[data-test],#swap').forEach(b => { b.disabled = testing; });
   const rows = t.rows || [];
   $('testTable').style.display = rows.length ? '' : 'none';
   const body = $('testRows'); body.textContent = '';
@@ -1609,19 +1625,19 @@ let firstStatus = true;
 function poll() {
   fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(s => {
     pill('pLink', true, 'Pi link <b>online</b>');
-    const st = s.ev3.tank || {};
-    pill('pEv', st.ok,
-         'EV3' + (st.ok ? ' <b>' + (st.battery != null ? st.battery + ' V' : 'ok') + '</b>'
-                         + (st.missing ? ' (no motor ' + st.missing + ')' : '')
-                       : ' <b>offline</b>'));
+    SIDES.forEach(side => {
+      const st = s.ev3[side] || {};
+      pill(side === 'right' ? 'pEvR' : 'pEvL', st.ok,
+           'EV3 ' + side + (st.ok ? ' <b>' + (st.battery != null ? st.battery + ' V' : 'ok') + '</b>'
+                                    + (st.missing ? ' (no motor ' + st.missing + ')' : '')
+                                  : ' <b>offline</b>'));
+    });
     pill('pCam', s.cam_ok, s.cam_ok ? 'Camera <b>' + s.cam_fps + ' fps</b>' : 'Camera <b>no feed</b>');
-    pill('pServo', s.servo_ok, s.servo_ok ? 'Servo <b>' + s.servo + '&deg;</b>' : 'Servo <b>unavailable</b>');
     $('vL').textContent = s.l.toFixed(2); $('vR').textContent = s.r.toFixed(2);
     renderBricks(s.ev3);
     renderTest(s.test);
     renderEgg(s.egg);
     if (firstStatus) {
-      if (s.servo_ok) { $('servo').value = s.servo; $('servoV').innerHTML = s.servo + '&deg;'; }
       $('invL').checked = s.invert.left; $('invR').checked = s.invert.right;
     }
     firstStatus = false;
@@ -1640,9 +1656,8 @@ loadCam();
 </html>
 """
  
-state = {"l": 0.0, "r": 0.0, "servo": SERVO_START, "last_cmd": 0.0}
+state = {"l": 0.0, "r": 0.0, "last_cmd": 0.0}
 tank = None
-servo = None
  
  
 def _clamp(v, lo, hi):
@@ -1694,21 +1709,6 @@ def make_app():
         tank.set_drive(left, right)
         return jsonify(ok=True)
  
-    @app.route("/api/servo", methods=["POST"])
-    def api_servo():
-        data = request.get_json(silent=True) or {}
-        try:
-            angle = _clamp(_num(data.get("angle", 90)), 0, 180)
-        except (TypeError, ValueError):
-            return jsonify(ok=False, error="angle must be a number"), 400
-        state["servo"] = round(angle)
-        if servo is not None:
-            try:
-                servo.angle = angle
-            except Exception as exc:
-                return jsonify(ok=False, error=str(exc)), 500
-        return jsonify(ok=True, angle=state["servo"])
- 
     @app.route("/api/test", methods=["POST"])
     def api_test():
         data = request.get_json(silent=True) or {}
@@ -1722,6 +1722,14 @@ def make_app():
     def api_beep():
         data = request.get_json(silent=True) or {}
         ok, message = tank.request_beep(str(data.get("side", "")))
+        if not ok:
+            return jsonify(ok=False, error=message), 409
+        return jsonify(ok=True)
+
+    @app.route("/api/swap", methods=["POST"])
+    def api_swap():
+        state.update(l=0.0, r=0.0)
+        ok, message = tank.swap_sides()
         if not ok:
             return jsonify(ok=False, error=message), 409
         return jsonify(ok=True)
@@ -1747,8 +1755,7 @@ def make_app():
         test = dict(tank.test)
         test["rows"] = list(test["rows"])
         return jsonify(egg=egg.snapshot(), ev3=tank.snapshot(), test=test, cam_ok=bool(cam["ok"]),
-                       cam_fps=cam["fps"], l=state["l"], r=state["r"], servo=state["servo"],
-                       servo_ok=servo is not None, invert=dict(tank.invert))
+                       cam_fps=cam["fps"], l=state["l"], r=state["r"], invert=dict(tank.invert))
  
     return app
  
@@ -1787,7 +1794,7 @@ def local_addresses():
  
  
 def run_server():
-    global tank, servo
+    global tank
  
     if FLASK_ERROR is not None:
         raise SystemExit(f"FAIL missing dependency: {FLASK_ERROR}  (pip install flask)")
@@ -1795,7 +1802,6 @@ def run_server():
     if "--hotspot" in sys.argv and "--no-wifi" not in sys.argv:
         start_hotspot()
 
-    servo = init_servo()
     tank = Tank()
     tank.start()
     if CV_OK:
@@ -1817,11 +1823,6 @@ def run_server():
         pass
     finally:
         tank.shutdown()
-        if servo is not None:
-            try:
-                servo.detach()
-            except Exception:
-                pass
  
  
 def main():
