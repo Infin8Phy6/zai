@@ -1,0 +1,15 @@
+# All modules in one file. The laptop and the Pi each only need their own list:
+#   Laptop:  pip install -r laptop/requirements.txt
+#   Pi 4:    pip install -r pi/requirements.txt
+flask>=3.0
+pyserial>=3.5
+pygame>=2.5
+gpiozero>=2.0
+lgpio>=0.2
+pigpio>=1.78
+smbus2>=0.4
+opencv-python-headless>=4.8
+numpy
+ev3-dc
+pyusb
+hidapi
