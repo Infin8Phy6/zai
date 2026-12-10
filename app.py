@@ -1605,16 +1605,19 @@ $('eggQuiet').onclick = () => post('/api/egg/silence');
 
 function renderEgg(g) {
   const box = $('eggStatus');
-  box.textContent = g.status + (g.left ? ' (' + g.left + ' s)' : '');
-  box.className = g.status === 'EGG LIKELY' ? 'egg'
-    : g.status === 'POSSIBLE' ? 'maybe' : g.status === 'NO EGG' ? 'none' : '';
+  const sensorError = g.errors && (g.errors.temp || g.errors.co2);
+  box.textContent = sensorError ? 'Sensor Calibrating'
+    : g.status + (g.left ? ' (' + g.left + ' s)' : '');
+  box.className = sensorError ? 'maybe'
+    : g.status === 'EGG LIKELY' ? 'egg'
+      : g.status === 'POSSIBLE' ? 'maybe' : g.status === 'NO EGG' ? 'none' : '';
   const show = (v, unit) => v === null || v === undefined ? '-' : v + unit;
   const b = g.base || {};
   $('tNow').textContent = show(g.temp, ' °C'); $('tBase').textContent = show(b.temp, ' °C');
   $('tRise').textContent = show(g.dtemp, ' °C');
   $('cNow').textContent = show(g.co2, ' ppm'); $('cBase').textContent = show(b.co2, ' ppm');
   $('cRise').textContent = show(g.dco2, ' ppm') + (g.held ? ' (' + g.held + ' s)' : '');
-  $('eggErr').textContent = [g.message, g.errors.temp, g.errors.co2].filter(Boolean).join(' | ');
+  $('eggErr').textContent = sensorError ? '' : (g.message || '');
   alarming = g.alarm;
 }
 
