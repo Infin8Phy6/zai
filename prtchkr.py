@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-Web-based EV3 USB HID Motor Port Diagnostic on port 8000 (no motor movement).
+Multi-EV3 Web Port Diagnostic on port 8000 (no motor movement).
+Detects all EV3 bricks connected to the Raspberry Pi 4 over USB HID
+and checks motor ports A, B, C, D on every connected brick.
 Open http://<PI_IP>:8000 from another device on the same Wi-Fi.
 """
 import argparse
@@ -44,34 +46,37 @@ HTML_TEMPLATE = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EV3 Port Diagnostic</title>
+  <title>Multi-EV3 Port Diagnostic</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #12151a; color: #eef2f6; margin: 0; padding: 20px; }
-    .wrap { max-width: 820px; margin: auto; }
+    .wrap { max-width: 880px; margin: auto; }
     .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
     input, button { background: #1e2530; color: #fff; border: 1px solid #3c485c; border-radius: 8px; padding: 9px 12px; font-size: 0.95rem; }
     button { background: #2563eb; border-color: #3b82f6; cursor: pointer; font-weight: 600; }
     button:disabled { opacity: 0.6; cursor: wait; }
     .card { background: #1b2028; border: 1px solid #2b3340; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    .badge { display: inline-block; background: #263244; border: 1px solid #3f516d; border-radius: 999px; padding: 3px 10px; font-size: 0.85rem; margin-bottom: 8px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #2b3340; font-size: 0.92rem; }
     .ok { color: #4ade80; font-weight: 700; }
     .bad { color: #f87171; font-weight: 700; }
     .muted { color: #9aa7b8; font-size: 0.9rem; }
+    code { color: #cbd5e1; font-size: 0.85rem; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>EV3 USB Motor Port Diagnostic</h1>
-    <p class="muted">Checks detected EV3 USB bricks and ports A–D without spinning motors.</p>
+    <h1>Multi-EV3 USB Motor Port Diagnostic</h1>
+    <p class="muted">Scans every EV3 connected to the Pi 4 over USB and checks ports A–D without spinning motors.</p>
 
     <div class="bar">
       <label>Ports: <input id="portsInput" value="ABCD" size="6"></label>
-      <button id="scanBtn" onclick="runScan()">Check Ports</button>
+      <button id="scanBtn" onclick="runScan()">Check All Connected EV3s</button>
+      <span id="countBadge" class="muted"></span>
       <span id="statusText" class="muted">Ready</span>
     </div>
 
-    <div id="results">No scan run yet. Click <b>Check Ports</b>.</div>
+    <div id="results">No scan run yet. Click <b>Check All Connected EV3s</b>.</div>
   </div>
 
 <script>
@@ -95,11 +100,16 @@ async function runScan() {
 
 function renderResults(data) {
   const container = document.getElementById('results');
-  if (!data.bricks || data.bricks.length === 0) {
+  const countBadge = document.getElementById('countBadge');
+  const bricks = data.bricks || [];
+  countBadge.textContent = `Detected EV3s: ${bricks.length}`;
+
+  if (bricks.length === 0) {
     container.innerHTML = `<div class="card"><span class="bad">No EV3 detected on USB.</span><p class="muted">${data.hint || ''}</p></div>`;
     return;
   }
-  container.innerHTML = data.bricks.map(b => {
+
+  container.innerHTML = bricks.map((b, idx) => {
     const rows = (b.ports || []).map(p => `
       <tr>
         <td><b>Port ${p.port}</b></td>
@@ -110,7 +120,9 @@ function renderResults(data) {
     `).join('');
     return `
       <div class="card">
-        <div><b>Brick ID:</b> ${b.id} &nbsp;|&nbsp; <b>Name:</b> ${b.name} &nbsp;|&nbsp; <b>Battery:</b> ${b.battery}</div>
+        <div class="badge">Brick #${idx + 1}</div>
+        <div><b>ID:</b> ${b.id} &nbsp;|&nbsp; <b>Name:</b> ${b.name} &nbsp;|&nbsp; <b>Battery:</b> ${b.battery}</div>
+        <div class="muted">USB Path: <code>${b.usb_path}</code></div>
         ${b.error ? `<p class="bad">${b.error}</p>` : `
           <table>
             <thead><tr><th>Port</th><th>Status</th><th>Detected Type</th><th>Details</th></tr></thead>
@@ -191,14 +203,14 @@ class HidEV3Device:
             pass
 
 
-def _connect_hid_factory(target_id):
+def _connect_hid_factory(target_path):
     def _connect_hid(self):
         entries = hid.enumerate(VID, PID)
         if not entries:
             raise NoEV3("No EV3 found on USB HID.")
-        chosen = next((e for e in entries if brick_id(e).upper() == target_id.upper()), None)
+        chosen = next((e for e in entries if _path_str(e["path"]) == target_path), None)
         if chosen is None:
-            raise NoEV3(f"EV3 '{target_id}' not present during connect.")
+            raise NoEV3(f"EV3 at USB path '{target_path}' not present during connect.")
         self._device = HidEV3Device(chosen["path"])
         if self._host is None:
             self._host = brick_id(chosen)
@@ -211,24 +223,26 @@ def scan_ports(ports_str="ABCD"):
         ports_to_check = ["A", "B", "C", "D"]
 
     with _SCAN_LOCK:
-        entries = sorted(hid.enumerate(VID, PID), key=brick_id)
+        entries = sorted(hid.enumerate(VID, PID), key=lambda e: (brick_id(e), _path_str(e["path"])))
         if not entries:
             return {
                 "bricks": [],
-                "hint": "Check that the EV3 is powered on, connected via USB PC port, and 99-ev3.rules is installed.",
+                "hint": "Check that each EV3 is powered on, connected via USB PC port, and 99-ev3.rules is installed.",
             }
 
         bricks_out = []
         for entry in entries:
             bid = brick_id(entry)
+            usb_path = _path_str(entry["path"])
             info = {
                 "id": bid,
+                "usb_path": usb_path,
                 "name": "(unknown)",
                 "battery": "n/a",
                 "ports": [],
                 "error": "",
             }
-            _ev3._PhysicalEV3.connect_usb = _connect_hid_factory(bid)
+            _ev3._PhysicalEV3.connect_usb = _connect_hid_factory(usb_path)
             brick = None
             try:
                 brick = ev3.EV3(protocol=ev3.USB, host=bid)
@@ -320,7 +334,7 @@ def api_diag():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Web UI EV3 port diagnostic on port 8000.")
+    parser = argparse.ArgumentParser(description="Multi-EV3 web port diagnostic on port 8000.")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="TCP port (default: 8000)")
     args = parser.parse_args()
