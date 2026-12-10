@@ -1,7 +1,7 @@
 """
 TANK DASHBOARD - Raspberry Pi 4 + TWO LEGO EV3 bricks (single file)
  
-  phone/laptop --WiFi (Pi hotspot)--> Pi web dashboard (arrows, servo, camera, motor test)
+  phone/laptop --external WiFi--> Pi web dashboard (arrows, servo, camera, motor test)
   Pi --USB(HID)--> EV3 #1 = RIGHT side, motors A + B + C + D
   Pi --USB(HID)--> EV3 #2 = LEFT  side, motors A + B
   Pi --GPIO--------> 1 servo (default GPIO 23)
@@ -26,8 +26,9 @@ WHICH BRICK IS RIGHT, WHICH IS LEFT?
   the config.
  
 Run:
-  sudo venv/bin/python3 app.py              # start WiFi "shellturtank" + dashboard
-  sudo venv/bin/python3 app.py --no-wifi    # use existing WiFi, do not create hotspot
+  sudo venv/bin/python3 app.py              # use the Pi's existing external WiFi
+  sudo venv/bin/python3 app.py --hotspot    # create WiFi "shellturtank" + dashboard
+  sudo venv/bin/python3 app.py --no-wifi    # same as the default (kept for compatibility)
   sudo venv/bin/python3 app.py --wifi-off   # turn the hotspot off again
   python3 app.py --list          # show the EV3 bricks the Pi can see
   python3 app.py --identify      # beep: 1 beep = RIGHT brick, 2 beeps = LEFT brick
@@ -49,12 +50,10 @@ no drive command for 0.5 s (WiFi drop, closed tab, released button).
    Plug each EV3 into the Pi with a cable from the EV3's PC port (the mini-USB
    port next to the display). Both EV3s must be switched on.
  
-2) WiFi: nothing to set up by hand. Run the program with sudo and it creates the
-   network "shellturtank" (password tank12345) and serves the dashboard on port 80.
-   Join that WiFi: the dashboard should pop up, or open  http://10.42.0.1/
-   Needs NetworkManager (default on Raspberry Pi OS Bookworm).
-   WARNING: while the hotspot is on, wlan0 leaves your home WiFi. An SSH session
-   over home WiFi will disconnect.
+2) WiFi: connect the Pi to the external WiFi before starting the app (for example,
+   with the Raspberry Pi desktop or nmcli). The Pi and controlling device must be
+   on the same network. The app serves the dashboard on the Pi's current WiFi IP.
+   To create a temporary hotspot instead, run with --hotspot.
 
 3) Run with the venv's python so the packages are found:
    sudo venv/bin/python3 app.py
@@ -1488,7 +1487,7 @@ function post(url, body) {
  
 function sendDrive(l, r) {
   post('/api/drive', { l: l, r: r }).then(() => { $('err').textContent = ''; })
-    .catch(() => { $('err').textContent = 'Cannot reach the Pi - are you on the shellturtank WiFi?'; });
+    .catch(() => { $('err').textContent = 'Cannot reach the Pi - are you on the same WiFi network?'; });
 }
  
 function refreshButtons() {
@@ -1859,7 +1858,7 @@ def run_server():
     if FLASK_ERROR is not None:
         raise SystemExit(f"FAIL missing dependency: {FLASK_ERROR}  (pip install flask)")
  
-    if "--no-wifi" not in sys.argv:
+    if "--hotspot" in sys.argv and "--no-wifi" not in sys.argv:
         start_hotspot()
 
     servo = init_servo()
