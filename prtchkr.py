@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """
-Multi-EV3 Web Port Diagnostic on port 8000 (no motor movement).
-Detects all EV3 bricks connected to the Raspberry Pi 4 over USB HID
-and checks motor ports A, B, C, D on every connected brick.
+Multi-EV3 Web Port Diagnostic & Motor Spinner on port 8000 (USB HID).
 Open http://<PI_IP>:8000 from another device on the same Wi-Fi.
 """
 import argparse
@@ -39,20 +37,24 @@ MOTOR_TYPES = {
 }
 
 _original_connect_usb = _ev3._PhysicalEV3.connect_usb
-_SCAN_LOCK = threading.Lock()
+_HW_LOCK = threading.Lock()
 
 HTML_TEMPLATE = """<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Multi-EV3 Port Diagnostic</title>
+  <title>Multi-EV3 Port Diagnostic &amp; Motor Spinner</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #12151a; color: #eef2f6; margin: 0; padding: 20px; }
-    .wrap { max-width: 880px; margin: auto; }
-    .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
-    input, button { background: #1e2530; color: #fff; border: 1px solid #3c485c; border-radius: 8px; padding: 9px 12px; font-size: 0.95rem; }
+    .wrap { max-width: 920px; margin: auto; }
+    .bar, .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 14px; }
+    select, input, button { background: #1e2530; color: #fff; border: 1px solid #3c485c; border-radius: 8px; padding: 9px 12px; font-size: 0.95rem; }
     button { background: #2563eb; border-color: #3b82f6; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #263244; border-color: #3f516d; }
+    button.fwd { background: #15803d; border-color: #22c55e; }
+    button.rev { background: #1d4ed8; border-color: #3b82f6; }
+    button.stop { background: #991b1b; border-color: #ef4444; }
     button:disabled { opacity: 0.6; cursor: wait; }
     .card { background: #1b2028; border: 1px solid #2b3340; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
     .badge { display: inline-block; background: #263244; border: 1px solid #3f516d; border-radius: 999px; padding: 3px 10px; font-size: 0.85rem; margin-bottom: 8px; }
@@ -62,24 +64,75 @@ HTML_TEMPLATE = """<!doctype html>
     .bad { color: #f87171; font-weight: 700; }
     .muted { color: #9aa7b8; font-size: 0.9rem; }
     code { color: #cbd5e1; font-size: 0.85rem; }
+    pre { background: #0e1116; padding: 10px; border-radius: 8px; font-size: 0.86rem; overflow-x: auto; margin: 10px 0 0; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>Multi-EV3 USB Motor Port Diagnostic</h1>
-    <p class="muted">Scans every EV3 connected to the Pi 4 over USB and checks ports A–D without spinning motors.</p>
+    <h1>Multi-EV3 USB Motor Port Diagnostic &amp; Spinner</h1>
+    <p class="muted">Scan connected EV3 bricks and ports A–D first, then spin a selected port (lift wheels/tracks off the ground first).</p>
 
-    <div class="bar">
-      <label>Ports: <input id="portsInput" value="ABCD" size="6"></label>
-      <button id="scanBtn" onclick="runScan()">Check All Connected EV3s</button>
-      <span id="countBadge" class="muted"></span>
-      <span id="statusText" class="muted">Ready</span>
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:1.05rem;">1. Port Diagnostic</h2>
+      <div class="bar">
+        <label>Ports: <input id="portsInput" value="ABCD" size="6"></label>
+        <button id="scanBtn" onclick="runScan()">Check All Connected EV3s</button>
+        <span id="countBadge" class="muted"></span>
+        <span id="statusText" class="muted">Ready</span>
+      </div>
+      <div id="results">No scan run yet. Click <b>Check All Connected EV3s</b>.</div>
     </div>
 
-    <div id="results">No scan run yet. Click <b>Check All Connected EV3s</b>.</div>
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:1.05rem;">2. Motor Spinner</h2>
+      <div class="row">
+        <label>EV3 Brick: <select id="brickSelect"></select></label>
+        <button class="secondary" onclick="runScan()">Refresh Brick List</button>
+        <label>Port:
+          <select id="portSelect">
+            <option value="A">Port A</option>
+            <option value="B">Port B</option>
+            <option value="C">Port C</option>
+            <option value="D">Port D</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Speed (%): <span id="spdLabel">35</span></label>
+        <input id="speedInput" type="range" min="10" max="100" step="5" value="35" oninput="spdLabel.textContent=this.value">
+        <label>Duration (s, 0 = continuous): <input id="durInput" type="number" min="0" max="30" step="0.5" value="1.0" style="width:84px"></label>
+      </div>
+      <div class="row">
+        <button id="fwdBtn" class="fwd" onclick="spinMotor(1)">Spin Forward</button>
+        <button id="revBtn" class="rev" onclick="spinMotor(-1)">Spin Reverse</button>
+        <button id="stopBtn" class="stop" onclick="stopMotor()">Stop Motor</button>
+      </div>
+      <pre id="spinLog">Motor spinner ready.</pre>
+    </div>
   </div>
 
 <script>
+let lastBricks = [];
+
+function setSpinLog(msg) {
+  document.getElementById('spinLog').textContent = msg;
+}
+
+function syncBrickSelect(bricks) {
+  const sel = document.getElementById('brickSelect');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  bricks.forEach((b, idx) => {
+    const opt = document.createElement('option');
+    opt.value = b.usb_path;
+    opt.textContent = `#${idx + 1} - ${b.id} (${b.name})`;
+    sel.appendChild(opt);
+  });
+  if (prev && [...sel.options].some(o => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
 async function runScan() {
   const btn = document.getElementById('scanBtn');
   const status = document.getElementById('statusText');
@@ -89,6 +142,8 @@ async function runScan() {
   try {
     const res = await fetch('/api/diag?ports=' + encodeURIComponent(ports));
     const data = await res.json();
+    lastBricks = data.bricks || [];
+    syncBrickSelect(lastBricks);
     renderResults(data);
     status.textContent = 'Updated at ' + new Date().toLocaleTimeString();
   } catch (err) {
@@ -105,7 +160,7 @@ function renderResults(data) {
   countBadge.textContent = `Detected EV3s: ${bricks.length}`;
 
   if (bricks.length === 0) {
-    container.innerHTML = `<div class="card"><span class="bad">No EV3 detected on USB.</span><p class="muted">${data.hint || ''}</p></div>`;
+    container.innerHTML = `<div class="card" style="margin:0"><span class="bad">No EV3 detected on USB.</span><p class="muted">${data.hint || ''}</p></div>`;
     return;
   }
 
@@ -119,7 +174,7 @@ function renderResults(data) {
       </tr>
     `).join('');
     return `
-      <div class="card">
+      <div class="card" style="margin:0 0 12px">
         <div class="badge">Brick #${idx + 1}</div>
         <div><b>ID:</b> ${b.id} &nbsp;|&nbsp; <b>Name:</b> ${b.name} &nbsp;|&nbsp; <b>Battery:</b> ${b.battery}</div>
         <div class="muted">USB Path: <code>${b.usb_path}</code></div>
@@ -132,6 +187,49 @@ function renderResults(data) {
       </div>
     `;
   }).join('');
+}
+
+async function spinMotor(direction) {
+  const usb_path = document.getElementById('brickSelect').value;
+  const port = document.getElementById('portSelect').value;
+  const speed = Number(document.getElementById('speedInput').value);
+  const duration = Number(document.getElementById('durInput').value);
+  if (!usb_path) {
+    setSpinLog('No EV3 brick selected. Click Check All Connected EV3s first.');
+    return;
+  }
+  setSpinLog(`Spinning port ${port} (${direction > 0 ? 'forward' : 'reverse'}) at ${speed}%...`);
+  try {
+    const res = await fetch('/api/spin', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({usb_path, port, speed, direction, duration})
+    });
+    const data = await res.json();
+    setSpinLog(JSON.stringify(data, null, 2));
+  } catch (err) {
+    setSpinLog('Spin error: ' + err);
+  }
+}
+
+async function stopMotor() {
+  const usb_path = document.getElementById('brickSelect').value;
+  const port = document.getElementById('portSelect').value;
+  if (!usb_path) {
+    setSpinLog('No EV3 brick selected.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({usb_path, port})
+    });
+    const data = await res.json();
+    setSpinLog(JSON.stringify(data, null, 2));
+  } catch (err) {
+    setSpinLog('Stop error: ' + err);
+  }
 }
 
 runScan();
@@ -217,12 +315,42 @@ def _connect_hid_factory(target_path):
     return _connect_hid
 
 
+def _with_brick(usb_path, fn):
+    entries = hid.enumerate(VID, PID)
+    entry = next((e for e in entries if _path_str(e["path"]) == usb_path), None)
+    if entry is None:
+        raise RuntimeError(f"EV3 at USB path '{usb_path}' not found.")
+    bid = brick_id(entry)
+    _ev3._PhysicalEV3.connect_usb = _connect_hid_factory(usb_path)
+    brick = None
+    try:
+        brick = ev3.EV3(protocol=ev3.USB, host=bid)
+        return fn(brick, bid, entry)
+    finally:
+        _ev3._PhysicalEV3.connect_usb = _original_connect_usb
+        if brick is not None:
+            dev = getattr(getattr(brick, "_physical_ev3", None), "_device", None)
+            if dev is not None and hasattr(dev, "close"):
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+            try:
+                brick.__del__()
+            except Exception:
+                pass
+            try:
+                _ev3._PhysicalEV3._devices.discard(bid)
+            except Exception:
+                pass
+
+
 def scan_ports(ports_str="ABCD"):
     ports_to_check = [ch.upper() for ch in (ports_str or "ABCD") if ch.upper() in PORT_MAP]
     if not ports_to_check:
         ports_to_check = ["A", "B", "C", "D"]
 
-    with _SCAN_LOCK:
+    with _HW_LOCK:
         entries = sorted(hid.enumerate(VID, PID), key=lambda e: (brick_id(e), _path_str(e["path"])))
         if not entries:
             return {
@@ -242,10 +370,8 @@ def scan_ports(ports_str="ABCD"):
                 "ports": [],
                 "error": "",
             }
-            _ev3._PhysicalEV3.connect_usb = _connect_hid_factory(usb_path)
-            brick = None
-            try:
-                brick = ev3.EV3(protocol=ev3.USB, host=bid)
+
+            def inspect(brick, _bid, _entry):
                 try:
                     info["name"] = brick.name or "(unnamed)"
                 except Exception:
@@ -294,29 +420,70 @@ def scan_ports(ports_str="ABCD"):
                             "type_name": type_name,
                             "detail": str(exc) or exc.__class__.__name__,
                         })
+
+            try:
+                _with_brick(usb_path, inspect)
             except Exception as exc:
                 info["error"] = str(exc) or exc.__class__.__name__
-            finally:
-                _ev3._PhysicalEV3.connect_usb = _original_connect_usb
-                if brick is not None:
-                    dev = getattr(getattr(brick, "_physical_ev3", None), "_device", None)
-                    if dev is not None and hasattr(dev, "close"):
-                        try:
-                            dev.close()
-                        except Exception:
-                            pass
-                    try:
-                        brick.__del__()
-                    except Exception:
-                        pass
-                    try:
-                        _ev3._PhysicalEV3._devices.discard(bid)
-                    except Exception:
-                        pass
 
             bricks_out.append(info)
 
         return {"bricks": bricks_out, "hint": ""}
+
+
+def run_spin(usb_path, port_letter, speed_pct, direction, duration_s):
+    letter = (port_letter or "A").upper()
+    if letter not in PORT_MAP:
+        raise ValueError(f"Invalid port '{port_letter}'. Use A, B, C, or D.")
+    speed = max(5, min(100, int(speed_pct)))
+    dir_val = 1 if int(direction) >= 0 else -1
+    dur = max(0.0, min(30.0, float(duration_s)))
+    port_const = PORT_MAP[letter]
+
+    with _HW_LOCK:
+        def action(brick, bid, _entry):
+            motor = ev3.Motor(port_const, ev3_obj=brick)
+            pos_before = None
+            try:
+                pos_before = motor.position
+            except Exception:
+                pass
+            motor.start_move(speed=speed, direction=dir_val)
+            if dur > 0:
+                time.sleep(dur)
+                motor.stop(brake=True)
+            pos_after = None
+            try:
+                pos_after = motor.position
+            except Exception:
+                pass
+            delta = (pos_after - pos_before) if (pos_before is not None and pos_after is not None) else None
+            return {
+                "ok": True,
+                "brick_id": bid,
+                "port": letter,
+                "speed": speed,
+                "direction": "forward" if dir_val > 0 else "reverse",
+                "duration_s": dur,
+                "delta_deg": delta,
+            }
+
+        return _with_brick(usb_path, action)
+
+
+def run_stop(usb_path, port_letter):
+    letter = (port_letter or "A").upper()
+    if letter not in PORT_MAP:
+        raise ValueError(f"Invalid port '{port_letter}'. Use A, B, C, or D.")
+    port_const = PORT_MAP[letter]
+
+    with _HW_LOCK:
+        def action(brick, bid, _entry):
+            motor = ev3.Motor(port_const, ev3_obj=brick)
+            motor.stop(brake=True)
+            return {"ok": True, "brick_id": bid, "port": letter, "stopped": True}
+
+        return _with_brick(usb_path, action)
 
 
 app = Flask(__name__)
@@ -333,8 +500,34 @@ def api_diag():
     return jsonify(scan_ports(ports))
 
 
+@app.post("/api/spin")
+def api_spin():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = run_spin(
+            usb_path=data.get("usb_path", ""),
+            port_letter=data.get("port", "A"),
+            speed_pct=data.get("speed", 35),
+            direction=data.get("direction", 1),
+            duration_s=data.get("duration", 1.0),
+        )
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/api/stop")
+def api_stop():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = run_stop(usb_path=data.get("usb_path", ""), port_letter=data.get("port", "A"))
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Multi-EV3 web port diagnostic on port 8000.")
+    parser = argparse.ArgumentParser(description="Multi-EV3 web port diagnostic & motor spinner on port 8000.")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="TCP port (default: 8000)")
     args = parser.parse_args()
