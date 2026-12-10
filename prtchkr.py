@@ -277,10 +277,14 @@ class HidEV3Device:
         deadline = time.monotonic() + ((timeout_ms or READ_TIMEOUT_MS) / 1000)
         while True:
             remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return []
             report = self._device.read(REPORT_SIZE + 1, max(1, int(remaining * 1000)))
-            if report and any(report):
-                total = struct.unpack("<H", bytes(report[:2]))[0] + 2
-                return list(bytes(report[:total]))
+            if report and len(report) >= 2 and any(report):
+                raw = bytes(report)
+                total = struct.unpack("<H", raw[:2])[0] + 2
+                if total <= len(raw):
+                    return list(raw[:total])
             if time.monotonic() >= deadline:
                 return []
 
